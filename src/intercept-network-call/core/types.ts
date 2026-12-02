@@ -7,6 +7,8 @@ export type NetworkCallResult<TRequest = unknown, TResponse = unknown> = {
   request: Request | null
   response: Response | null
   responseJson: TResponse | null
+  /** Set when the browser discarded the observed response body before it could be read, for example after navigation. */
+  responseBodyUnavailable?: true
   status: number
   requestJson: TRequest | null
 }

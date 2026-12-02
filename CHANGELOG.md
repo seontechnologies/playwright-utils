@@ -14,6 +14,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Changes confined to support files in those directories run no dependent tests by default.
   Existing custom `skipBurnInPatterns` lists need the revised filename and directory patterns copied explicitly.
 
+- Network observation sets `responseBodyUnavailable: true` when the browser
+  discards a response body before it is read, for example after navigation.
+  Status, request and parsed request data are still returned. The observer no
+  longer reports a discarded body as a JSON parse failure.
+- The invalid JSON warning names the request method, URL without query, and
+  status, and also covers `+json` media types such as `application/problem+json`.
+
 ## [3.9.0] - 2025-11-19 (Current Release)
 
 ### Added

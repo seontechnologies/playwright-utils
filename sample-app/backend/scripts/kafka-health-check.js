@@ -20,11 +20,7 @@ const fs = require('fs')
 
 // Configuration
 const CONFIG = {
-  containersToCheck: [
-    'events-kafka-1',
-    'events-zookeeper-1',
-    'events-kafka-ui-1'
-  ],
+  containersToCheck: ['events-kafka-1', 'events-kafka-ui-1'],
   kafkaPort: 29092,
   // Try multiple host options for better cross-environment compatibility
   kafkaHosts: ['127.0.0.1', 'localhost', 'kafka'],

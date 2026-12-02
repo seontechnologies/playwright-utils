@@ -5,93 +5,74 @@
 
 services:
   kafka:
-    image: bitnami/kafka:3.4.1  # Using Docker Hub directly
-    platform: linux/amd64  # Ensures compatibility with AMD64 architecture
-    depends_on:
-      - zookeeper  # Kafka requires Zookeeper for managing configurations and cluster state
+    # Official Apache image: maintained, multi-arch (amd64 and arm64), runs in KRaft mode without Zookeeper.
+    # Stay on 3.x: Kafka 4 removed the older protocol versions that kafkajs uses.
+    # No volume: the sample app treats events as disposable, so each `up` starts with an empty broker.
+    image: apache/kafka:3.9.1
     ports:
-      - '29092:29092'  # Maps external port 29092 to Kafka's listener for external access
+      - '29092:29092' # Maps external port 29092 to Kafka's listener for external access
     expose:
       - '9092'
-      - '29092'  
+      - '29092'
     environment:
-      # Basic configuration
-      KAFKA_BROKER_ID: 1
-      
-      # Simplified configuration - just two listeners for maximum compatibility
-      # PLAINTEXT - Used for inter-broker communication within Docker
+      # Single node acting as both broker and KRaft controller
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+
+      # PLAINTEXT - Used for communication within Docker (init-kafka, kafka-ui)
       # EXTERNAL - Used for connections from the host machine
-      KAFKA_CFG_LISTENERS: PLAINTEXT://:9092,EXTERNAL://:29092
-      KAFKA_CFG_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:29092
-      KAFKA_CFG_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
-      KAFKA_CFG_INTER_BROKER_LISTENER_NAME: PLAINTEXT
-      
+      KAFKA_LISTENERS: PLAINTEXT://:9092,EXTERNAL://:29092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+
       # Additional reliability settings
-      KAFKA_CFG_AUTO_CREATE_TOPICS_ENABLE: "true"
-      KAFKA_CFG_CONNECTIONS_MAX_IDLE_MS: 60000
-      KAFKA_CFG_SOCKET_CONNECTION_SETUP_TIMEOUT_MS: 30000
-      KAFKA_CFG_SOCKET_CONNECTION_SETUP_TIMEOUT_MAX_MS: 60000
-      
-      # Use Zookeeper instead of KRaft mode
-      KAFKA_CFG_ZOOKEEPER_CONNECT: 'zookeeper:2181'
-      
-      # Explicitly disable KRaft mode
-      ALLOW_PLAINTEXT_LISTENER: 'yes'
-      
-      # Additional settings for reliability
-      KAFKA_CFG_NUM_PARTITIONS: 1
-      KAFKA_CFG_DEFAULT_REPLICATION_FACTOR: 1
-      KAFKA_CFG_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
-      KAFKA_CFG_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
-      KAFKA_CFG_TRANSACTION_STATE_LOG_MIN_ISR: 1
-      
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: 'true'
+      KAFKA_CONNECTIONS_MAX_IDLE_MS: 60000
+      KAFKA_SOCKET_CONNECTION_SETUP_TIMEOUT_MS: 30000
+      KAFKA_SOCKET_CONNECTION_SETUP_TIMEOUT_MAX_MS: 60000
+
+      # Single broker, so every replication factor is 1
+      KAFKA_NUM_PARTITIONS: 1
+      KAFKA_DEFAULT_REPLICATION_FACTOR: 1
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+
       # Reduce unnecessary logs
-      KAFKA_CFG_LOG_RETENTION_HOURS: 24
-      
+      KAFKA_LOG_RETENTION_HOURS: 24
+
       # Improve container startup
       KAFKA_HEAP_OPTS: '-Xmx256m -Xms128m'
 
-    volumes:
-      - kafka_data:/var/lib/kafka/data  
-      # Maps a persistent volume to store Kafka logs and data, preventing data loss on restarts.
-
   init-kafka:
-    image: bitnami/kafka:latest  # Kafka image, the same as the main Kafka broker
+    image: apache/kafka:3.9.1 # Same image as the main Kafka broker
     depends_on:
-      - kafka  # Will run after the Kafka broker is up and running
-    entrypoint: ['/bin/sh', '-c']  # Defines the shell entry point for this container
+      - kafka # Will run after the Kafka broker is up and running
+    entrypoint: ['/bin/sh', '-c'] # Defines the shell entry point for this container
     command: |
       "
       # Wait for Kafka to be ready
-      /opt/bitnami/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --list
+      until /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --list; do sleep 2; done
 
       # Create the 'movies' topic
       echo -e 'Creating kafka topics'
-      /opt/bitnami/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic movies --replication-factor 1 --partitions 1
+      /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic movies --replication-factor 1 --partitions 1
 
       echo -e 'Successfully created the following topics:'
-      /opt/bitnami/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --list
+      /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --list
       "
 
   kafka-ui:
-    image: provectuslabs/kafka-ui:latest  # Using Docker Hub directly
+    image: kafbat/kafka-ui:v1.4.2 # Maintained fork of provectuslabs/kafka-ui, multi-arch
+    depends_on:
+      - kafka
     ports:
-      - 8085:8080  # Exposes the Kafka UI on port 8085 (localhost:8085 in the browser)
+      - 8085:8080 # Exposes the Kafka UI on port 8085 (localhost:8085 in the browser)
     environment:
-      KAFKA_CLUSTERS_0_NAME: local  # Names the Kafka cluster in the UI as 'local'
-      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092  # Connects the UI to the Kafka broker
-      DYNAMIC_CONFIG_ENABLED: 'true'  # Enables dynamic configuration in the UI
-
-  zookeeper:
-    image: bitnami/zookeeper:3.8.1  # Using public Bitnami image from Docker Hub
-    platform: linux/amd64  # Ensures compatibility with AMD64 architecture
-    ports:
-      - '22181:2181'  # Exposes Zookeeper on port 2181 for external access
-    environment:
-      ZOOKEEPER_CLIENT_PORT: 2181  # Default client port for Zookeeper communication
-      ZOOKEEPER_TICK_TIME: 2000  # Zookeeper heartbeat interval in milliseconds
-      ALLOW_ANONYMOUS_LOGIN: 'yes'  # Allows connections without authentication
-
-volumes:
-  kafka_data:
-    driver: local  # Define a Docker volume to persist Kafka data
+      KAFKA_CLUSTERS_0_NAME: local # Names the Kafka cluster in the UI as 'local'
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092 # Connects the UI to the Kafka broker
+      DYNAMIC_CONFIG_ENABLED: 'true' # Enables dynamic configuration in the UI
