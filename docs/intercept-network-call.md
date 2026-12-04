@@ -278,6 +278,22 @@ Returns a `Promise<NetworkCallResult>` with:
 | `status`       | `number`   | HTTP status code                        |
 | `requestJson`  | `any`      | Parsed JSON request body (if available) |
 
+### Observed response bodies
+
+| Situation                                                         | `responseJson`              | `responseBodyUnavailable` |
+| ----------------------------------------------------------------- | --------------------------- | ------------------------- |
+| Valid JSON body                                                   | parsed value                | omitted                   |
+| HEAD, 1xx, 204, 205, redirect, or empty body                      | `null`                      | omitted                   |
+| Body without a JSON media type that is not JSON                   | `null`                      | omitted                   |
+| JSON media type (`application/json`, `+json`) that fails to parse | `null` and a `console.warn` | omitted                   |
+| Browser discarded the body before it was read                     | `null`                      | `true`                    |
+
+Browsers discard a response body when the page navigates away before the body
+is read. The request, response, status and parsed request data remain
+available, so assertions on `status` and `requestJson` keep working. Check
+`responseBodyUnavailable` to tell a discarded body apart from an empty or
+invalid one.
+
 ## URL Pattern Matching
 
 Under the hood, this utility uses [picomatch](https://github.com/micromatch/picomatch) for powerful glob pattern matching of URLs. This makes it easy to match URLs using patterns like:
