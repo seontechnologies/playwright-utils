@@ -5,6 +5,10 @@ import { DependencyResolver, toComparablePath } from './dependency-graph'
 import { formatShard, parseShard, validateShard } from './shard'
 import type { BurnInConfig, BurnInOptions, BurnInShard } from './types'
 
+// git output can be far larger than Node's 1 MiB default buffer, for example a monorepo with
+// tens of thousands of tracked files or a diff that touches many of them
+const GIT_MAX_BUFFER = 64 * 1024 * 1024
+
 // Internal types - not exposed to users
 type ChangedFiles = {
   /** Paths are relative to the repository root, as git reports them */
@@ -87,7 +91,7 @@ export class BurnInAnalyzer {
             '-z',
             `${sanitizedBranch}...HEAD`
           ],
-          { encoding: 'utf-8', stdio: 'pipe' }
+          { encoding: 'utf-8', stdio: 'pipe', maxBuffer: GIT_MAX_BUFFER }
         )
       )
       const result: ChangedFiles = {
@@ -234,9 +238,20 @@ export class BurnInAnalyzer {
     // Resolved outside the try: an invalid shard must fail the run, not trigger the fallback
     const shard = this.getShard()
 
+    // Also resolved outside the try: a git failure must fail the run, not fall back to
+    // --only-changed, and an empty list must not silently pass the gate
+    const testPatterns = this.config.testPatterns || [
+      '**/*.spec.ts',
+      '**/*.test.ts'
+    ]
+    const allTestFiles = this.findTestFiles(testPatterns)
+
     try {
       // Walk each test's import graph to find the tests that reach a changed file
-      const affectedTests = await this.findAffectedTests(relevantFiles)
+      const affectedTests = await this.findAffectedTests(
+        relevantFiles,
+        allTestFiles
+      )
 
       if (affectedTests.length === 0) {
         return {
@@ -299,14 +314,10 @@ export class BurnInAnalyzer {
     }
   }
 
-  private async findAffectedTests(changedFiles: string[]): Promise<string[]> {
-    // Get all test files in the project
-    const testPatterns = this.config.testPatterns || [
-      '**/*.spec.ts',
-      '**/*.test.ts'
-    ]
-    const allTestFiles = this.findTestFiles(testPatterns)
-
+  private async findAffectedTests(
+    changedFiles: string[],
+    allTestFiles: string[]
+  ): Promise<string[]> {
     if (allTestFiles.length === 0) {
       console.log('⚠️  No test files found')
       return []
@@ -354,49 +365,55 @@ export class BurnInAnalyzer {
   private getRepoRoot(): string {
     this.repoRoot ??= execFileSync('git', ['rev-parse', '--show-toplevel'], {
       encoding: 'utf-8',
-      stdio: 'pipe'
+      stdio: 'pipe',
+      maxBuffer: GIT_MAX_BUFFER
     }).trim()
     return this.repoRoot
   }
 
   private findTestFiles(testPatterns: string[]): string[] {
+    let output: string
     try {
       // Tracked files under the working directory, relative to it
-      const gitFiles = splitNullSeparated(
-        execFileSync('git', ['ls-files', '-z'], {
-          encoding: 'utf-8',
-          stdio: 'pipe'
-        })
-      )
-
-      const allTestFiles = gitFiles.filter((file) =>
-        testPatterns.some((pattern) => this.matchesPattern(file, pattern))
-      )
-
-      // Filter out test files that match skip patterns
-      const skipPatterns = this.config.skipBurnInPatterns || []
-      const filteredTestFiles =
-        skipPatterns.length > 0 && allTestFiles.length > 0
-          ? allTestFiles.filter(
-              (testFile) =>
-                !skipPatterns.some((skipPattern) =>
-                  this.matchesPattern(testFile, skipPattern)
-                )
-            )
-          : allTestFiles
-
-      const skippedCount = allTestFiles.length - filteredTestFiles.length
-      if (skippedCount > 0) {
-        console.log(
-          `🚫 Filtered out ${skippedCount} test file(s) matching skip patterns`
-        )
-      }
-
-      return filteredTestFiles
-    } catch {
-      console.warn('⚠️  Failed to get git files, using empty test list')
-      return []
+      output = execFileSync('git', ['ls-files', '-z'], {
+        encoding: 'utf-8',
+        stdio: 'pipe',
+        maxBuffer: GIT_MAX_BUFFER
+      })
+    } catch (error) {
+      // Fail closed: an empty list would let the gate pass without running a test
+      const errorMessage =
+        error instanceof Error ? error.message : String(error)
+      throw new Error(`Failed to list tracked files: ${errorMessage}`, {
+        cause: error
+      })
     }
+
+    const gitFiles = splitNullSeparated(output)
+    const allTestFiles = gitFiles.filter((file) =>
+      testPatterns.some((pattern) => this.matchesPattern(file, pattern))
+    )
+
+    // Filter out test files that match skip patterns
+    const skipPatterns = this.config.skipBurnInPatterns || []
+    const filteredTestFiles =
+      skipPatterns.length > 0 && allTestFiles.length > 0
+        ? allTestFiles.filter(
+            (testFile) =>
+              !skipPatterns.some((skipPattern) =>
+                this.matchesPattern(testFile, skipPattern)
+              )
+          )
+        : allTestFiles
+
+    const skippedCount = allTestFiles.length - filteredTestFiles.length
+    if (skippedCount > 0) {
+      console.log(
+        `🚫 Filtered out ${skippedCount} test file(s) matching skip patterns`
+      )
+    }
+
+    return filteredTestFiles
   }
 
   private testDependsOnChangedFiles(
