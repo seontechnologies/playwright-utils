@@ -59,6 +59,29 @@ function commit(message: string) {
   )
 }
 
+/** Commits the index as it stands, without refreshing it from the working tree */
+function commitIndex(message: string) {
+  git('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', message)
+}
+
+/** Adds `count` empty tracked files to the index without writing them to disk */
+function addTrackedFiles(count: number) {
+  const blob = execFileSync('git', ['hash-object', '-w', '--stdin'], {
+    cwd: repo,
+    input: '',
+    encoding: 'utf-8'
+  }).trim()
+  const entries = Array.from(
+    { length: count },
+    (_, i) => `100644 ${blob}\tmedia/${String(i).padStart(200, '0')}.webp\n`
+  )
+  execFileSync('git', ['update-index', '--add', '--index-info'], {
+    cwd: repo,
+    input: entries.join(''),
+    encoding: 'utf-8'
+  })
+}
+
 /** Commits `base` on main, then commits `change` on a feature branch */
 function createRepo(
   base: Record<string, string>,
@@ -455,6 +478,55 @@ describe('burn-in test selection', () => {
     createRepo({ [weird]: 'export {}\n' }, { [weird]: 'export const x = 1\n' })
 
     expect(await selectTests()).toEqual([weird])
+  })
+
+  it('selects a changed spec when the tracked file list is larger than 1 MiB', async () => {
+    repo = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'burn-in-')))
+    git('init', '-q', '-b', 'main')
+    write({ 'tests/changed.spec.ts': 'export {}\n' })
+    git('add', 'tests/changed.spec.ts')
+    addTrackedFiles(6000)
+    commitIndex('base')
+    git('checkout', '-qb', 'feature')
+    write({ 'tests/changed.spec.ts': 'export const changed = true\n' })
+    git('add', 'tests/changed.spec.ts')
+    commitIndex('change')
+
+    expect(await selectTests()).toEqual(['tests/changed.spec.ts'])
+  })
+
+  it('reads a changed-file list larger than 1 MiB', async () => {
+    repo = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'burn-in-')))
+    git('init', '-q', '-b', 'main')
+    write({ 'tests/changed.spec.ts': 'export {}\n' })
+    commit('base')
+    git('checkout', '-qb', 'feature')
+    write({ 'tests/changed.spec.ts': 'export const changed = true\n' })
+    git('add', 'tests/changed.spec.ts')
+    addTrackedFiles(6000)
+    commitIndex('change')
+
+    process.chdir(repo)
+    const analyzer = new BurnInAnalyzer(config, {})
+
+    expect(analyzer.getChangedFiles('main').testFiles).toEqual([
+      'tests/changed.spec.ts'
+    ])
+    expect(await selectTests()).toEqual(['tests/changed.spec.ts'])
+  })
+
+  it('fails instead of passing with no tests when git cannot list tracked files', async () => {
+    createRepo(
+      { 'tests/changed.spec.ts': 'export {}\n' },
+      { 'tests/changed.spec.ts': 'export const changed = true\n' }
+    )
+    fs.writeFileSync(path.join(repo, '.git', 'index'), 'corrupted')
+    process.chdir(repo)
+    const analyzer = new BurnInAnalyzer(config, {})
+
+    await expect(
+      analyzer.analyzeTestableDependencies(analyzer.getChangedFiles('main'))
+    ).rejects.toThrow(/tracked files/i)
   })
 })
 
